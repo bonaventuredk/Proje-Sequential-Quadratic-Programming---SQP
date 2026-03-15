@@ -1,0 +1,1 @@
+# Proje-Sequential-Quadratic-Programming---SQP
