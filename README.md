@@ -9,7 +9,7 @@
 Année académique 2025–2026
 
 ---
-## Résumé du projet
+## Rendu final du projet
 
 ![Apercu du rendu rendu final](pdf2.png)
 
