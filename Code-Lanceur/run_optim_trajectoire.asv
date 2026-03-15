@@ -1,0 +1,221 @@
+%% ========================================================================
+%  PROJET OPTIMISATION LANCEUR SPATIAL
+%  PARTIE 3 : OPTIMISATION DE LA TRAJECTOIRE (SQP + SIMULATION)
+% =========================================================================
+%
+%  Description :
+%     Ce script utilise l'algorithme SQP pour déterminer la loi de commande
+%     optimale (angles d'incidence theta) permettant d'injecter le lanceur
+%     sur une orbite circulaire de 200 km.
+%
+%  Entrées :
+%     - Configuration du lanceur (Masses issues de la Partie 1)
+%     - Paramètres de mission (Charge utile, Altitude cible)
+%
+%  Sorties :
+%     - Angles de pilotage optimaux (theta_0, theta_1, theta_2, theta_3)
+%     - Graphes de la trajectoire (Altitude, Vitesse, Masse, Position 2D)
+% =========================================================================
+
+clear; clc; close all;
+
+fprintf('==========================================================\n');
+fprintf('        PARTIE 3 : OPTIMISATION DE LA TRAJECTOIRE         \n');
+fprintf('==========================================================\n');
+
+%% 1. INITIALISATION DES DONNÉES ET CONSTANTES
+%  -------------------------------------------
+global masses_ergols masses_structure mu Ve Rt Hc
+
+% Constantes Physiques et Mission
+Ve = [2600; 3000; 4400];      % Vitesses d'éjection (m/s)
+Rt = 6378137;                 % Rayon Terrestre (m)
+Hc = 200000;                  % Altitude cible (m)
+mu = 1250;                    % Charge utile (kg)
+
+% Configuration du Lanceur (Résultats issus de l'étagement Partie 1)
+% Masse totale au décollage : ~43.6 tonnes
+masses_ergols    = [26141.48; 9545.71; 3211.12]; 
+masses_structure = [ 2614.15; 1431.86;  642.22];
+
+fprintf('Configuration Lanceur chargée avec succès.\n');
+fprintf('Masse au décollage : %.2f tonnes\n', ...
+    (sum(masses_ergols)+sum(masses_structure)+mu)/1000);
+
+%% 2. CONFIGURATION DE L'ALGORITHME SQP
+%  ------------------------------------
+
+% Vecteur de décision : x = [theta_init; theta_1; theta_2; theta_3] (radians)
+
+% Point initial (Initial Guess)
+% Stratégie : Vol quasi-vertical avec légère inclinaison initiale (Gravity Turn)
+x0 = [-0.05; 0.0; 0.0; 0.0]; 
+
+% Bornes sur les variables (Bounds)
+% On restreint à +/- 0.6 rad (~35 deg) pour éviter les instabilités physiques
+bornes_inf = [-0.6; -0.6; -0.6; -0.6]; 
+bornes_sup = [ 0.6;  0.6;  0.6;  0.6];
+
+% Paramètres internes SQP
+lambda0   = [0; 0];         % Multiplicateurs de Lagrange initiaux
+H0        = eye(4);         % Hessien initial (Identité)
+init      = 1;              % Méthode mise à jour Hessien (1 = BFGS)
+rho       = 50;             % Pénalisation forte pour forcer les contraintes
+iterSQP   = 50;             % Nombre max d'itérations
+max_evals = 500;            % Nombre max d'évaluations fonction
+
+% Pas de différences finies pour le gradient
+% Note : Valeur élevée (1e-2) pour lisser le bruit numérique de la simulation
+h_diff    = 1e-2 * ones(4,1); 
+
+fprintf('\n--- Démarrage de l''optimisation SQP ---\n');
+fprintf('Mode : Haute Précision (MaxStep=1s dans ode45)\n');
+fprintf('Veuillez patienter, le calcul des gradients est coûteux...\n\n');
+
+%% 3. EXÉCUTION DE L'OPTIMISATION
+%  ------------------------------
+t_start = tic;
+
+% Appel du solveur SQP
+[x_opt, lambda_opt, iter] = SQP(x0, lambda0, @fc_trajectoire, ...
+                                h_diff, H0, init, rho, ...
+                                iterSQP, max_evals, bornes_inf, bornes_sup);
+
+duree = toc(t_start);
+
+% Affichage des résultats numériques
+fprintf('\n==========================================================\n');
+fprintf('        RÉSULTATS DE L''OPTIMISATION (%.1f s)\n', duree);
+fprintf('==========================================================\n');
+fprintf('Angles de pilotage optimaux (degrés) :\n');
+fprintf('  Theta Init (Décollage) : %8.2f°\n', rad2deg(x_opt(1)));
+fprintf('  Theta E1   (Etage 1)   : %8.2f°\n', rad2deg(x_opt(2)));
+fprintf('  Theta E2   (Etage 2)   : %8.2f°\n', rad2deg(x_opt(3)));
+fprintf('  Theta E3   (Etage 3)   : %8.2f°\n', rad2deg(x_opt(4)));
+
+%% 4. SIMULATION FINALE ET ANALYSE DE LA MISSION
+%  ---------------------------------------------
+fprintf('\nCalcul de la trajectoire détaillée pour affichage...\n');
+
+% --- A. Reconstruction des données de simulation ---
+theta_commande = x_opt;
+
+% Paramètres propulsifs (Accélérations initiales fixées)
+alpha_init = [15; 10; 10];
+T = zeros(3,1); q = zeros(3,1); tc = zeros(3,1); M_allumage = zeros(3,1);
+
+% Calcul séquentiel des masses et débits
+% Etage 1
+M_allumage(1) = sum(masses_ergols) + sum(masses_structure) + mu;
+T(1) = alpha_init(1)*M_allumage(1); 
+q(1) = T(1)/Ve(1); 
+tc(1) = masses_ergols(1)/q(1);
+
+% Etage 2
+M_allumage(2) = M_allumage(1) - (masses_ergols(1) + masses_structure(1));
+T(2) = alpha_init(2)*M_allumage(2); 
+q(2) = T(2)/Ve(2); 
+tc(2) = masses_ergols(2)/q(2);
+
+% Etage 3
+M_allumage(3) = M_allumage(2) - (masses_ergols(2) + masses_structure(2));
+T(3) = alpha_init(3)*M_allumage(3); 
+q(3) = T(3)/Ve(3); 
+tc(3) = masses_ergols(3)/q(3);
+
+% Initialisation Simulation
+V0 = 100; % Vitesse après décollage vertical initial (hors simulation)
+Y0 = [0; Rt; V0*sin(theta_commande(1)); V0*cos(theta_commande(1)); M_allumage(1)];
+
+T_total = []; 
+Y_total = []; 
+t_debut = 0; 
+CurrentY = Y0;
+
+% Boucle de simulation (3 étages)
+for j=1:3
+    params.T = T(j); 
+    params.q = q(j); 
+    params.theta = theta_commande(j+1);
+    
+    % Options haute précision pour le tracé final
+    options = odeset('RelTol', 1e-6, 'AbsTol', 1e-6, 'MaxStep', 1.0);
+    
+    [t_out, y_out] = ode45(@(t,y) derivee(t,y,params), ...
+                           [t_debut t_debut+tc(j)], CurrentY, options);
+                       
+    T_total = [T_total; t_out]; 
+    Y_total = [Y_total; y_out];
+    
+    % Gestion de la séparation d'étage
+    Y_fin = y_out(end, :)'; 
+    t_debut = t_debut + tc(j);
+    if j < 3
+        CurrentY = Y_fin; 
+        CurrentY(5) = Y_fin(5) - masses_structure(j); % Largage structure
+    end
+end
+
+% --- B. Analyse des Performances Finales ---
+R_vec_fin = Y_fin(1:2);
+V_vec_fin = Y_fin(3:4);
+
+R_final = norm(R_vec_fin);
+V_final = norm(V_vec_fin);
+Alt_finale = R_final - Rt;
+Vr_final = dot(R_vec_fin, V_vec_fin) / R_final; % Vitesse radiale
+Vc_theorique = sqrt(3.986e14 / R_final);        % Vitesse circulaire locale
+
+fprintf('\n----------------------------------------------------------\n');
+fprintf('             BILAN DE MISE EN ORBITE\n');
+fprintf('----------------------------------------------------------\n');
+fprintf('Altitude atteinte       : %8.2f km   (Cible : 200.00 km)\n', Alt_finale/1000);
+fprintf('Vitesse verticale       : %8.2f m/s  (Cible :   0.00 m/s)\n', Vr_final);
+fprintf('Vitesse tangentielle    : %8.2f m/s  (Requise : %.2f m/s)\n', V_final, Vc_theorique);
+
+% Critères de succès (Tolérances : 2km altitude, 20m/s vitesse verticale)
+if V_final >= Vc_theorique && abs(Alt_finale-200000) < 2000 && abs(Vr_final) < 20
+    fprintf('\n>>> SUCCÈS : ORBITE ATTEINTE AVEC PRÉCISION ! <<<\n');
+else
+    fprintf('\n>>> ATTENTION : Ecarts significatifs constatés. <<<\n');
+end
+
+%% 5. TRACÉS GRAPHIQUES
+%  --------------------
+figure('Name', 'Optimisation Trajectoire Lanceur', 'Color', 'white', 'Position', [100 100 1000 700]);
+
+% 1. Altitude
+subplot(2,2,1);
+plot(T_total, (sqrt(sum(Y_total(:,1:2).^2,2))-Rt)/1000, 'LineWidth', 2, 'Color', 'b');
+yline(200, '--r', 'Cible 200km', 'LineWidth', 1.5);
+grid on; xlabel('Temps (s)'); ylabel('Altitude (km)');
+title('Profil d''Altitude');
+legend('Trajectoire', 'Cible', 'Location', 'SouthEast');
+
+% 2. Vitesse
+subplot(2,2,2);
+plot(T_total, sqrt(sum(Y_total(:,3:4).^2,2)), 'LineWidth', 2, 'Color', [0 0.5 0]);
+yline(Vc_theorique, '--r', 'Vitesse Orbitale', 'LineWidth', 1.5);
+grid on; xlabel('Temps (s)'); ylabel('Vitesse (m/s)');
+title('Profil de Vitesse');
+
+% 3. Masse (NOUVEAU)
+subplot(2,2,3);
+plot(T_total, Y_total(:,5)/1000, 'LineWidth', 2, 'Color', 'k');
+grid on; xlabel('Temps (s)'); ylabel('Masse (tonnes)');
+title('Evolution de la Masse');
+% Annotation des séparations (visuel approximatif aux chutes de masse)
+text(tc(1)*0.8, mean(Y_total(:,5))/1000, 'Etage 1', 'Color', 'b');
+
+% 4. Trajectoire 2D Géocentrique
+subplot(2,2,4);
+plot(Y_total(:,1)/1000, Y_total(:,2)/1000, 'LineWidth', 2, 'Color', 'm');
+axis equal; grid on; 
+xlabel('Distance Sol X (km)'); ylabel('Distance Sol Y (km)');
+title('Trajectoire dans le plan orbital');
+
+% Dessin de la Terre (Arc de cercle)
+ang = 0:0.01:pi; 
+hold on; 
+fill(Rt/1000*cos(ang), Rt/1000*sin(ang), [0.8 0.9 1], 'EdgeColor', 'none');
+text(0, Rt/1000*0.9, 'TERRE', 'HorizontalAlignment', 'center');

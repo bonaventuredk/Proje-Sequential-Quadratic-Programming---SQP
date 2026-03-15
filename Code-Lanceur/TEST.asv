@@ -1,0 +1,35 @@
+%%%%%%%%%%%%%cas1
+   % Point initial
+    clc;
+    x0 = [2; 1];
+    lambda0 = 0;
+    
+    % Pas pour différences finies
+    h = 1e-6 * ones(2,1);
+    
+    % Paramètres SQP
+    H0 = eye(2);
+    init_method = 1; % BFGS
+    rho = 10;
+    max_iter = 100;
+    nevals = 1000;
+    bornes_inf = [-Inf;-Inf];
+    bornes_sup = [];
+
+    % Appel de SQP
+    [x_opt, lambda_opt, iterx] = SQP(x0, lambda0, @f0, h, H0, init_method, rho, max_iter, nevals);
+    
+    % Résultats
+    [f_opt, c_opt] = f0(x_opt);
+    
+    fprintf('\n=== RÉSULTATS FINAUX ===\n');
+    fprintf('Solution x* = [');
+    fprintf('%.6f ', x_opt);
+    fprintf(']\n');
+    fprintf('f(x*) = %.6f\n', f_opt);
+    fprintf('Contraintes c(x*) = [');
+    fprintf('%.2e ', c_opt);
+    fprintf(']\n');
+    fprintf('Multiplicateurs λ* = [');
+    fprintf('%.6f ', lambda_opt);
+    fprintf(']\n');
